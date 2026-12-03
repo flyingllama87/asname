@@ -1289,9 +1289,15 @@ func cityAction(ctx context.Context, cmd *cli.Command) error {
 
 func updateCommand() *cli.Command {
 	return &cli.Command{
-		Name:  "update",
-		Usage: "download fresh ASN, name and country databases",
+		Name:      "update",
+		Usage:     "download fresh databases (core + present optional ones, --all for all, or name specific ones)",
+		ArgsUsage: "[database...]",
 		Flags: []cli.Flag{
+			&cli.BoolFlag{
+				Name:    "all",
+				Aliases: []string{"a"},
+				Usage:   "build or refresh every database, including optional ones not yet on disk (city, netblock, geofeed, category, reputation)",
+			},
 			&cli.BoolFlag{
 				Name:  "db-only",
 				Usage: "only refresh the IP->ASN database",
@@ -1358,6 +1364,7 @@ func updateAction(ctx context.Context, cmd *cli.Command) error {
 		cfg.IPv6 = false
 	}
 	sel := updateSelection{
+		All:          cmd.Bool("all"),
 		Only:         map[string]bool{},
 		Also:         map[string]bool{},
 		Incremental:  cmd.Bool("incremental"),
@@ -1374,12 +1381,39 @@ func updateAction(ctx context.Context, cmd *cli.Command) error {
 			sel.Only[key] = true
 		}
 	}
+	for _, arg := range splitList(cmd.Args().Slice()) {
+		if strings.EqualFold(arg, "all") {
+			sel.All = true
+			continue
+		}
+		key, ok := parseUpdateKey(arg)
+		if !ok {
+			return fmt.Errorf("unknown database %q; use %s, or all", arg, strings.Join(sources.UpdateKeys, ", "))
+		}
+		sel.Only[key] = true
+	}
+	if sel.All && len(sel.Only) > 0 {
+		return fmt.Errorf("--all cannot be combined with specific databases")
+	}
 	for _, key := range []string{sources.KeyCity, sources.KeyNetblock, sources.KeyGeofeed, sources.KeyCategory, sources.KeyReputation} {
 		if cmd.Bool(key) {
 			sel.Also[key] = true
 		}
 	}
 	return runDatabaseUpdate(ctx, cfg, sel, cmd.Root().ErrWriter)
+}
+
+func parseUpdateKey(name string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "db" {
+		return sources.KeyASN, true
+	}
+	for _, valid := range sources.UpdateKeys {
+		if key == valid {
+			return valid, true
+		}
+	}
+	return "", false
 }
 
 // splitList flattens a repeatable flag whose values may also be
@@ -1583,6 +1617,9 @@ func effectiveMaxAge(cmd *cli.Command, cfg sources.Config) maxAgeSetting {
 
 // updateSelection says which databases runDatabaseUpdate rebuilds.
 type updateSelection struct {
+	// All builds or refreshes every database, including optional ones not yet
+	// on disk.
+	All bool
 	// Only lists the databases to rebuild, by sources.UpdateKeys key. Empty
 	// means the core databases plus every optional database already present.
 	Only map[string]bool
@@ -1597,11 +1634,26 @@ type updateSelection struct {
 	NoPrompt bool
 }
 
+// selectUpdateDatabases resolves which database keys runDatabaseUpdate will build.
+func selectUpdateDatabases(cfg sources.Config, sel updateSelection) map[string]bool {
+	all := sel.All || len(sel.Only) == 0
+	return map[string]bool{
+		sources.KeyASN:        all || sel.Only[sources.KeyASN],
+		sources.KeyNames:      all || sel.Only[sources.KeyNames],
+		sources.KeyCountry:    all || sel.Only[sources.KeyCountry],
+		sources.KeyCity:       sel.All || sel.Only[sources.KeyCity] || sel.Also[sources.KeyCity] || (all && sources.CityDBPresent(cfg.CityPath)),
+		sources.KeyNetblock:   sel.All || sel.Only[sources.KeyNetblock] || sel.Also[sources.KeyNetblock] || (all && sources.NetblockDBPresent(cfg.NetblockPath)),
+		sources.KeyGeofeed:    cfg.GeofeedPath != "" && (sel.All || sel.Only[sources.KeyGeofeed] || sel.Also[sources.KeyGeofeed] || (all && sources.GeofeedDBPresent(cfg.GeofeedPath))),
+		sources.KeyCategory:   sel.All || sel.Only[sources.KeyCategory] || sel.Also[sources.KeyCategory] || (all && sources.CategoryDBPresent(cfg.CategoryPath)),
+		sources.KeyReputation: sel.All || sel.Only[sources.KeyReputation] || sel.Also[sources.KeyReputation] || (all && sources.ReputationDBPresent(cfg.ReputationPath)),
+	}
+}
+
 // runDatabaseUpdate rebuilds the databases sel selects, writing progress to
 // errOut. It backs `asname update` and the REST server's /v1/update.
 func runDatabaseUpdate(ctx context.Context, cfg sources.Config, sel updateSelection, errOut io.Writer) error {
 	rctx := sources.WithLog(ctx, errOut)
-	for _, dir := range []string{cfg.DBPath, cfg.NamesPath, cfg.CountryPath, cfg.CityPath, cfg.NetblockPath, cfg.CategoryPath, cfg.ReputationPath, cfg.PrefixPath} {
+	for _, dir := range []string{cfg.DBPath, cfg.NamesPath, cfg.CountryPath, cfg.CityPath, cfg.NetblockPath, cfg.GeofeedPath, cfg.CategoryPath, cfg.ReputationPath, cfg.PrefixPath} {
 		if dir != "" {
 			if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 				return err
@@ -1609,17 +1661,7 @@ func runDatabaseUpdate(ctx context.Context, cfg sources.Config, sel updateSelect
 		}
 	}
 
-	all := len(sel.Only) == 0
-	run := map[string]bool{
-		sources.KeyASN:        all || sel.Only[sources.KeyASN],
-		sources.KeyNames:      all || sel.Only[sources.KeyNames],
-		sources.KeyCountry:    all || sel.Only[sources.KeyCountry],
-		sources.KeyCity:       sel.Only[sources.KeyCity] || sel.Also[sources.KeyCity] || (all && sources.CityDBPresent(cfg.CityPath)),
-		sources.KeyNetblock:   sel.Only[sources.KeyNetblock] || sel.Also[sources.KeyNetblock] || (all && sources.NetblockDBPresent(cfg.NetblockPath)),
-		sources.KeyGeofeed:    cfg.GeofeedPath != "" && (sel.Only[sources.KeyGeofeed] || sel.Also[sources.KeyGeofeed] || (all && sources.GeofeedDBPresent(cfg.GeofeedPath))),
-		sources.KeyCategory:   sel.Only[sources.KeyCategory] || sel.Also[sources.KeyCategory] || (all && sources.CategoryDBPresent(cfg.CategoryPath)),
-		sources.KeyReputation: sel.Only[sources.KeyReputation] || sel.Also[sources.KeyReputation] || (all && sources.ReputationDBPresent(cfg.ReputationPath)),
-	}
+	run := selectUpdateDatabases(cfg, sel)
 	if sel.Incremental {
 		// Keep only what the last update left incomplete, plus any core
 		// database that is missing altogether.

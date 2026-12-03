@@ -1463,10 +1463,12 @@ refreshing off.
 You can manually trigger an update of the local databases using:
 
 ```bash
-asname update
+asname update          # refresh core databases + any optional ones already on disk
+asname update --all    # build or refresh every database, including optional ones
+asname update city netblock   # build or refresh specific databases by name
 ```
 
-You can also update specific databases using the `--db-only`, `--names-only`, `--country-only`, `--city-only`, `--netblock-only`, `--category-only` or `--reputation-only` flags.
+Named databases are `asn` (or `db`), `names`, `country`, `city`, `netblock`, `geofeed`, `category`, and `reputation` (or `all`). The `--db-only`, `--names-only`, `--country-only`, `--city-only`, `--netblock-only`, `--geofeed-only`, `--category-only` and `--reputation-only` flags remain supported.
 
 #### Incremental updates
 

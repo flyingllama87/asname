@@ -636,6 +636,70 @@ func TestUpdateIPv6FlagsConflict(t *testing.T) {
 	assert.ErrorContains(t, err, "mutually exclusive")
 }
 
+func TestUpdateSelectionFlagsAndArgs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := sources.Config{
+		DBPath:         filepath.Join(dir, sources.DBFilename),
+		NamesPath:      filepath.Join(dir, sources.NamesFilename),
+		CountryPath:    filepath.Join(dir, sources.CountryFilename),
+		CityPath:       filepath.Join(dir, sources.CityFilename),
+		NetblockPath:   filepath.Join(dir, sources.NetblockFilename),
+		GeofeedPath:    filepath.Join(dir, sources.GeofeedFilename),
+		CategoryPath:   filepath.Join(dir, sources.CategoryFilename),
+		ReputationPath: filepath.Join(dir, sources.ReputationFilename),
+	}
+
+	// Default on an empty dir selects only core databases.
+	got := selectUpdateDatabases(cfg, updateSelection{})
+	assert.True(t, got[sources.KeyASN])
+	assert.True(t, got[sources.KeyNames])
+	assert.True(t, got[sources.KeyCountry])
+	assert.False(t, got[sources.KeyCity])
+	assert.False(t, got[sources.KeyNetblock])
+	assert.False(t, got[sources.KeyGeofeed])
+	assert.False(t, got[sources.KeyCategory])
+	assert.False(t, got[sources.KeyReputation])
+
+	// --all selects every database even when none exist on disk yet.
+	got = selectUpdateDatabases(cfg, updateSelection{All: true})
+	for _, key := range sources.UpdateKeys {
+		assert.True(t, got[key], "expected --all to select %s", key)
+	}
+
+	// Named/Only selects just those databases.
+	got = selectUpdateDatabases(cfg, updateSelection{Only: map[string]bool{
+		sources.KeyCity:     true,
+		sources.KeyNetblock: true,
+	}})
+	assert.False(t, got[sources.KeyASN])
+	assert.True(t, got[sources.KeyCity])
+	assert.True(t, got[sources.KeyNetblock])
+	assert.False(t, got[sources.KeyCategory])
+
+	// parseUpdateKey accepts canonical names and the "db" alias.
+	k, ok := parseUpdateKey("db")
+	assert.True(t, ok)
+	assert.Equal(t, sources.KeyASN, k)
+	k, ok = parseUpdateKey("GeoFeed")
+	assert.True(t, ok)
+	assert.Equal(t, sources.KeyGeofeed, k)
+	_, ok = parseUpdateKey("bogus")
+	assert.False(t, ok)
+
+	// CLI validation: --all conflicts with specific databases; unknown names error.
+	_, _, err := run(t, "update", "--dir", dir, "--all", "--city-only")
+	assert.ErrorContains(t, err, "--all cannot be combined")
+
+	_, _, err = run(t, "update", "--dir", dir, "--all", "city")
+	assert.ErrorContains(t, err, "--all cannot be combined")
+
+	_, _, err = run(t, "update", "--dir", dir, "all", "city")
+	assert.ErrorContains(t, err, "--all cannot be combined")
+
+	_, _, err = run(t, "update", "--dir", dir, "notadb")
+	assert.ErrorContains(t, err, `unknown database "notadb"`)
+}
+
 func TestPrettyIsDefaultAndOnelineOptsOut(t *testing.T) {
 	dir := writeFixtures(t)
 

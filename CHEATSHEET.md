@@ -314,11 +314,9 @@ The core databases (ASN, AS names, country, prefixes) are always built. City, ne
 git pull --rebase
 make build && sudo make install
 
-# Build or refresh every database: the --*-only flags combine, and each builds its
-# database if absent (city ~125MB, netblock ~370MB; reputation is built last,
-# from the fresh ASN data). Once built, a plain `asname update` keeps them all fresh.
-asname update --db-only --names-only --country-only \
-  --city-only --netblock-only --category-only --reputation-only
+# Build or refresh every database (core + all optional: city ~125MB, netblock ~370MB,
+# geofeed, category, reputation). Once built, a plain `asname update` keeps them all fresh.
+asname update --all
 
 # Retry anything the update reports as incomplete, then check
 asname update -i
@@ -335,12 +333,20 @@ asname version -j | jq '.databases[] | {name, updated, stale}'
 # Refresh every database already on disk (core databases are built if missing)
 asname update
 
-# Update specific databases only
+# Build or refresh every database, including optional ones not yet on disk
+asname update --all
+
+# Update specific databases by name (asn, names, country, city, netblock, geofeed, category, reputation)
+asname update city netblock
+asname update reputation
+
+# The legacy --*-only flags also still work (e.g. --db-only, --city-only, --netblock-only)
 asname update --db-only         # IP->ASN RIB trie & ASN->Prefixes database
 asname update --names-only      # ASN->Name text file
 asname update --country-only    # IP->Country delegation stats
 asname update --city-only       # MaxMind DB-IP Lite city database
 asname update --netblock-only   # RIR inetnum whois dump index
+asname update --geofeed-only    # RFC 8805 network geofeeds
 asname update --category-only   # Provider prefixes & ASN category tags
 asname update --reputation-only # Spamhaus, IPsum & FireHOL blocklists
 
